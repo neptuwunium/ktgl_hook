@@ -13,4 +13,5 @@ namespace ktgl_hook {
 
 	// kidsobjdb struct reg 
 	MAKE_SIGNATURE(OBJDB_STRUCT_REG, "40 55 56 57 41 56 48 83 EC 28")
+	MAKE_SIGNATURE(OBJDB_STRUCT_REG_OLD, "48 89 5C 24 ?? 55 57 41 56 48 83 EC 20 33 DB");
 } // namespace ktgl_hook

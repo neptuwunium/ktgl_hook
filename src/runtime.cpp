@@ -2,8 +2,12 @@
 //
 // SPDX-License-Identifier: EUPL-1.2
 
+#include <windows.h>
+#include <shlwapi.h>
+
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <ostream>
@@ -32,6 +36,7 @@ namespace ktgl_hook {
 	std::ofstream g_output;
 	std::ofstream g_rtti;
 	HMODULE g_game_module = nullptr;
+	std::string g_name {};
 
 #pragma clang diagnostic push
 #pragma ide diagnostic ignored "cppcoreguidelines-pro-bounds-pointer-arithmetic"
@@ -84,37 +89,38 @@ namespace ktgl_hook {
 
 	// ReSharper disable twice CppParameterMayBeConst
 	auto
-	create_hook(const std::string_view &name, LPVOID pointer, LPVOID detour, LPVOID *original) -> void {
+	create_hook(const std::string_view &name, LPVOID pointer, LPVOID detour, LPVOID *original) -> bool {
 		if (!g_minhook_initialized) {
 			if (MH_Initialize() != MH_OK) {
 				g_output << "[ktgl] failed to initialize minhook\n";
-				return;
+				return false;
 			}
 			g_minhook_initialized = true;
 		}
 
 		if (MH_CreateHook(pointer, detour, original) != MH_OK) {
 			g_output << "[ktgl] failed to create " << name << " hook\n";
-			return;
+			return false;
 		}
 
 		if (MH_EnableHook(pointer) != MH_OK) {
 			g_output << "[ktgl] failed to enable " << name << " hook\n";
-			return;
+			return false;
 		}
 
 		g_output << "[ktgl] created " << name << " hook\n";
+		return true;
 	}
 
 	// ReSharper disable once CppParameterMayBeConst
 	auto
-	create_hook(const hex_signature &signature, LPVOID detour, LPVOID *original, const size_t limit, const int select) -> void {
+	create_hook(const hex_signature &signature, LPVOID detour, LPVOID *original, const size_t limit, const int select) -> bool {
 		const auto pointer = find_address(signature, limit, select);
 		if (pointer == 0) {
-			return;
+			return false;
 		}
 
-		create_hook(signature.name, reinterpret_cast<LPVOID>(pointer), detour, original);
+		return create_hook(signature.name, reinterpret_cast<LPVOID>(pointer), detour, original);
 	}
 
 	auto
@@ -142,6 +148,7 @@ namespace ktgl_hook {
 	using struct_get_hash_t = uint32_t (*)(intptr_t self);
 	using struct_get_num_base_count_t = uint32_t (*)(intptr_t self);
 	using struct_get_get_base_t = uint32_t (*)(intptr_t self, uint32_t index);
+	using struct_is_null_type_t = bool (*)(intptr_t self);
 
 	constexpr int32_t STRUCT_VTABLE_GET_PROPS_INDEX = 2;
 	constexpr int32_t STRUCT_VTABLE_GET_NAME_INDEX = 3;
@@ -149,10 +156,18 @@ namespace ktgl_hook {
 	constexpr int32_t STRUCT_VTABLE_GET_BASE_COUNT_INDEX = 5;
 	constexpr int32_t STRUCT_VTABLE_GET_BASE_INDEX = 6;
 	constexpr int32_t STRUCT_VTABLE_GET_DESC_INDEX = 7;
+	constexpr int32_t STRUCT_VTABLE_IS_NULL_TYPE_INDEX = 8;
+	constexpr int32_t STRUCT_VTABLE_IS_STREAM_TYPE_INDEX = 11;
+	constexpr int32_t STRUCT_NATIVE_TYPE_SIGNATURE_OFFSET = 11;
+
+	constexpr uint32_t RESOURCE_ID = 678089366;
+	constexpr uint32_t SCRIPT_ID = 94035954;
+
+	static int32_t VTABLE_OFFSET = 0;
 
 	using register_struct_t = bool (*)(intptr_t self, uint32_t hash, intptr_t instance);
 	register_struct_t game_register_struct = nullptr;
-	std::unordered_set<uint32_t> seen{};
+	std::unordered_set<uint32_t> seen {};
 
 	bool registerStruct(intptr_t self, uint32_t hash, intptr_t instance) {
 		if(!game_register_struct(self, hash, instance)) {
@@ -170,26 +185,31 @@ namespace ktgl_hook {
 			}
 			intptr_t* vtable = *reinterpret_cast<intptr_t**>(instance);
 
-			auto getName = reinterpret_cast<struct_get_name_t>(vtable[STRUCT_VTABLE_GET_NAME_INDEX]);
-			auto getDesc = reinterpret_cast<struct_get_name_t>(vtable[STRUCT_VTABLE_GET_DESC_INDEX]);
-			auto getHash = reinterpret_cast<struct_get_hash_t>(vtable[STRUCT_VTABLE_GET_HASH_INDEX]);
-			auto getProps = reinterpret_cast<struct_get_props_t>(vtable[STRUCT_VTABLE_GET_PROPS_INDEX]);
-			auto getBaseCount = reinterpret_cast<struct_get_num_base_count_t>(vtable[STRUCT_VTABLE_GET_BASE_COUNT_INDEX]);
-			auto getBase = reinterpret_cast<struct_get_get_base_t>(vtable[STRUCT_VTABLE_GET_BASE_INDEX]);
+			auto getName = reinterpret_cast<struct_get_name_t>(vtable[STRUCT_VTABLE_GET_NAME_INDEX + VTABLE_OFFSET]);
+			auto getDesc = reinterpret_cast<struct_get_name_t>(vtable[STRUCT_VTABLE_GET_DESC_INDEX + VTABLE_OFFSET]);
+			auto getHash = reinterpret_cast<struct_get_hash_t>(vtable[STRUCT_VTABLE_GET_HASH_INDEX + VTABLE_OFFSET]);
+			auto getProps = reinterpret_cast<struct_get_props_t>(vtable[STRUCT_VTABLE_GET_PROPS_INDEX + VTABLE_OFFSET]);
+			auto getBaseCount = reinterpret_cast<struct_get_num_base_count_t>(vtable[STRUCT_VTABLE_GET_BASE_COUNT_INDEX + VTABLE_OFFSET]);
+			auto getBase = reinterpret_cast<struct_get_get_base_t>(vtable[STRUCT_VTABLE_GET_BASE_INDEX + VTABLE_OFFSET]);
+			auto isNullType = reinterpret_cast<struct_is_null_type_t>(vtable[STRUCT_VTABLE_IS_NULL_TYPE_INDEX + VTABLE_OFFSET]);
 
 			nlohmann::json entry;
 			const char* name = nullptr;
 			const char* description = nullptr;
 			getName(instance, &name);
+			if(!name || !*name) {
+				continue;
+			}
+
 			getDesc(instance, &description);
 
-			entry["vtable"] = *reinterpret_cast<intptr_t*>(instance);
-			entry["name"] = name && *name ? name : "";
-			entry["description"] = description && *description ? description : "";
-			entry["hash"] = hash;
-			if(getHash(instance) != hash) {
-				entry["classHash"] = getHash(instance);
+			// entry["vtable"] = *reinterpret_cast<intptr_t*>(instance);
+			entry["name"] = name;
+			if(description && *description) {
+				entry["description"] = description;
 			}
+			entry["hash"] = hash;
+			entry["isNullType"] = isNullType(instance);
 
 			constexpr uint32_t PROP_COUNT = 0x7f;
 			PropertyInfo propInfos[PROP_COUNT] = {};
@@ -204,7 +224,9 @@ namespace ktgl_hook {
 					prop["count"] = propInfos[i].flags & 0xFFFFFF;
 					prop["type"] = propInfos[i].flags >> 24;
 					prop["name"] = propInfos[i].name && *propInfos[i].name ? propInfos[i].name : "";
-					prop["description"] = propInfos[i].description && *propInfos[i].description ? propInfos[i].description : "";
+					if(propInfos[i].description && *propInfos[i].description) {
+						entry["description"] = propInfos[i].description;
+					}
 					prop["hash"] = propInfos[i].hash;
 					props.push_back(prop);
 				}
@@ -217,7 +239,7 @@ namespace ktgl_hook {
 			for (auto i = 0u; i < count; ++i) {
 				bases.push_back(getBase(instance, i));
 			}
-			entry["namespace"] = bases;
+			entry["parentTypes"] = bases;
 
 			g_rtti << entry.dump() << "\n";
 			g_rtti.flush();
@@ -225,7 +247,18 @@ namespace ktgl_hook {
 
 		return true;
 	}
-	
+
+	void hookRegisterStruct() {
+		if(create_hook(OBJDB_STRUCT_REG_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct))){
+			return;
+		}
+
+		if(create_hook(OBJDB_STRUCT_REG_OLD_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct))) {
+			VTABLE_OFFSET = 2; // 1 = init, 2 = fini
+			return;
+		}
+	}
+
 #pragma clang diagnostic pop
 
 	namespace runtime {
@@ -234,20 +267,34 @@ namespace ktgl_hook {
 			// this runs on the main thread
 
 			g_output.open("./ktgl_hook.log");
-			g_rtti.open("./rtti.jsonl");
 			g_output << "[ktgl] init\n";
 			g_output << "[ktgl] version " << KTGL_VERSION << "\n";
 
 			if (atexit(fini)) {
 				g_output << "[ktgl] atexit cannot be registered\n";
 			}
+
 			if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, nullptr, &g_game_module)) {
 				g_output << "[ktgl] unable to get the executable handle.\n";
 				return;
 			}
 
+			char module_name[0xffff] {};
+
+			auto n = GetModuleFileNameA(g_game_module, module_name, sizeof(module_name));
+			if (n == 0 || n == sizeof(module_name)) {
+				g_name = "Motor";
+			} else {
+				auto *filename = PathFindFileNameA(module_name);
+				PathRemoveExtensionA(filename);
+				g_name = filename;
+			}
+
+			g_output << "[ktgl] opening ./" << g_name << ".jsonl\n";
+			g_rtti.open("./" + g_name + ".jsonl");
+			hookRegisterStruct();
+
 			g_output.flush();
-			create_hook(OBJDB_STRUCT_REG_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct));
 		}
 
 		auto

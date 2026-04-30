@@ -29,10 +29,10 @@ namespace ktgl_hook {
 	find_address(const hex_signature &signature, size_t limit = 1, int select = 0) -> intptr_t;
 
 	auto
-	create_hook(const std::string_view &name, LPVOID pointer, LPVOID detour, LPVOID *original) -> void;
+	create_hook(const std::string_view &name, LPVOID pointer, LPVOID detour, LPVOID *original) -> bool;
 
 	auto
-	create_hook(const hex_signature &signature, LPVOID detour, LPVOID *original, size_t limit = 1, int select = 0) -> void;
+	create_hook(const hex_signature &signature, LPVOID detour, LPVOID *original, size_t limit = 1, int select = 0) -> bool;
 
 	namespace runtime {
 		auto

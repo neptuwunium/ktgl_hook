@@ -60,6 +60,8 @@ if not compiler.check_header('nlohmann/json.hpp')
     nlohmann_json_dep = dependency('nlohmann_json', version: '>= 3.11.2')
 endif
 
+shlwapi_dep = compiler.find_library('shlwapi', required: true)
+
 subproject('hid_hook', default_options: {
     'hook_name': meson.project_name()
 })
@@ -73,6 +75,7 @@ shared_library(meson.project_name(), [
     dependencies: [
         minhook_dep,
         nlohmann_json_dep,
+        shlwapi_dep,
     ],
     name_prefix: '',
     cpp_args: cpp_args

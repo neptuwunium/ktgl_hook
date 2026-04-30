@@ -5,16 +5,13 @@
 #include <windows.h>
 #include <shlwapi.h>
 
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <memory>
 #include <ostream>
-#include <thread>
-#include <filesystem>
 #include <unordered_set>
 #include <mutex>
+#include <map>
 
 #include "runtime.hpp"
 #include "signature.hpp"
@@ -160,9 +157,15 @@ namespace ktgl_hook {
 	constexpr int32_t STRUCT_VTABLE_IS_STREAM_TYPE_INDEX = 11;
 	constexpr int32_t STRUCT_NATIVE_TYPE_SIGNATURE_OFFSET = 11;
 
-	constexpr uint32_t RESOURCE_ID = 678089366;
-	constexpr uint32_t SCRIPT_ID = 94035954;
+	std::map<std::string, int> MUD_SIG_OFFSETS {
+		{"DWORIGINS", 0x18},
+		{"DWORIGINS_Demo", 0x18},
+	};
+	static uint32_t MUD_SIG_OFFSET = 0x10;
 
+	std::map<std::string, int> VTABLE_OFFSETS {
+		{"DOA6", 2},
+	};
 	static int32_t VTABLE_OFFSET = 0;
 
 	using register_struct_t = bool (*)(intptr_t self, uint32_t hash, intptr_t instance);
@@ -175,14 +178,13 @@ namespace ktgl_hook {
 		}
 
 		if(instance && *reinterpret_cast<intptr_t*>(instance)) {
-			g_output << std::hex;
-			g_output << "[ktgl] got instance " << reinterpret_cast<intptr_t>(instance) << "\n";
-			g_output.flush();
-
 			std::lock_guard guard(ktgl_struct_mutex);
 			if(!seen.insert(hash).second) {
 				return true;
 			}
+			g_output << std::hex;
+			g_output << "[ktgl] got instance " << reinterpret_cast<intptr_t>(instance) << " " << hash << "\n";
+			g_output.flush();
 			intptr_t* vtable = *reinterpret_cast<intptr_t**>(instance);
 
 			auto getName = reinterpret_cast<struct_get_name_t>(vtable[STRUCT_VTABLE_GET_NAME_INDEX + VTABLE_OFFSET]);
@@ -198,9 +200,15 @@ namespace ktgl_hook {
 			const char* description = nullptr;
 			getName(instance, &name);
 			if(!name || !*name) {
-				continue;
+				g_output << "[ktgl] invalid\n";
+				g_output.flush();
+				return true;
 			}
+			g_output << "[ktgl] " << name << "\n";
+			g_output.flush();
 
+			g_output << "[ktgl] getDesc\n";
+			g_output.flush();
 			getDesc(instance, &description);
 
 			// entry["vtable"] = *reinterpret_cast<intptr_t*>(instance);
@@ -209,7 +217,30 @@ namespace ktgl_hook {
 				entry["description"] = description;
 			}
 			entry["hash"] = hash;
-			entry["isNullType"] = isNullType(instance);
+			g_output << "[ktgl] isNullType\n";
+			g_output.flush();
+			auto checkMud = isNullType(instance);;
+			entry["isNullType"] = checkMud;
+
+			std::string stdName = name;
+			if (checkMud && stdName.find("::") != std::string::npos) {
+				g_output << "[ktgl] mud\n";
+				g_output.flush();
+				auto mudSig = *reinterpret_cast<const char**>(instance + MUD_SIG_OFFSET);
+				g_output << "[ktgl] mudSig " << reinterpret_cast<intptr_t>(mudSig) << "\n";
+				if(mudSig && *mudSig) {
+					std::string stdMudSig = mudSig;
+					if (stdMudSig != stdName) {
+						entry["mudTypeSig"] = mudSig;
+					} else {
+						mudSig = *reinterpret_cast<const char**>(instance + MUD_SIG_OFFSET + 8);
+						g_output << "[ktgl] mudSig2 " << reinterpret_cast<intptr_t>(mudSig) << "\n";
+						if(mudSig && *mudSig) {
+							entry["mudTypeSig"] = mudSig;
+						}
+					}
+				}
+			}
 
 			constexpr uint32_t PROP_COUNT = 0x7f;
 			PropertyInfo propInfos[PROP_COUNT] = {};
@@ -217,26 +248,34 @@ namespace ktgl_hook {
 
 			uint64_t readProps = 0;
 			nlohmann::json::array_t props;
-			do {
-				readProps = getProps(instance, reinterpret_cast<PropertyInfo*>(&propInfos), PROP_COUNT, propIndex);
-				for (auto i = 0u; i < readProps; ++i, ++propIndex) {
-					nlohmann::json prop;
-					prop["count"] = propInfos[i].flags & 0xFFFFFF;
-					prop["type"] = propInfos[i].flags >> 24;
-					prop["name"] = propInfos[i].name && *propInfos[i].name ? propInfos[i].name : "";
-					if(propInfos[i].description && *propInfos[i].description) {
-						entry["description"] = propInfos[i].description;
+			if(hash != 0x188a7042) {
+				do {
+					g_output << "[ktgl] getProps\n";
+					g_output.flush();
+					readProps = getProps(instance, reinterpret_cast<PropertyInfo*>(&propInfos), PROP_COUNT, propIndex);
+					for (auto i = 0u; i < readProps; ++i, ++propIndex) {
+						nlohmann::json prop;
+						prop["count"] = propInfos[i].flags & 0xFFFFFF;
+						prop["type"] = propInfos[i].flags >> 24;
+						prop["name"] = propInfos[i].name && *propInfos[i].name ? propInfos[i].name : "";
+						if(propInfos[i].description && *propInfos[i].description) {
+							entry["description"] = propInfos[i].description;
+						}
+						prop["hash"] = propInfos[i].hash;
+						props.push_back(prop);
 					}
-					prop["hash"] = propInfos[i].hash;
-					props.push_back(prop);
-				}
-			} while(readProps > 0);
-			entry["properties"] = props;
+				} while(readProps > 0);
+				entry["properties"] = props;
+			}
 
+			g_output << "[ktgl] getBaseCount\n";
+			g_output.flush();
 			auto count = getBaseCount(instance);
 
 			nlohmann::json::array_t bases;
 			for (auto i = 0u; i < count; ++i) {
+				g_output << "[ktgl] getBase\n";
+				g_output.flush();
 				bases.push_back(getBase(instance, i));
 			}
 			entry["parentTypes"] = bases;
@@ -249,12 +288,29 @@ namespace ktgl_hook {
 	}
 
 	void hookRegisterStruct() {
+		auto mudIt = MUD_SIG_OFFSETS.find(g_name);
+		if (mudIt != MUD_SIG_OFFSETS.end()) {
+			MUD_SIG_OFFSET = mudIt->second;
+		}
+
+		auto vtableIt = VTABLE_OFFSETS.find(g_name);
+		if (vtableIt != VTABLE_OFFSETS.end()) {
+			VTABLE_OFFSET = vtableIt->second;
+		}
+
+		if(create_hook(OBJDB_STRUCT_REG2_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct))){
+			return;
+		}
+
 		if(create_hook(OBJDB_STRUCT_REG_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct))){
 			return;
 		}
 
+		if(create_hook(OBJDB_STRUCT_REG3_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct))){
+			return;
+		}
+
 		if(create_hook(OBJDB_STRUCT_REG_OLD_SIGNATURE, reinterpret_cast<LPVOID>(&registerStruct), reinterpret_cast<LPVOID *>(&game_register_struct))) {
-			VTABLE_OFFSET = 2; // 1 = init, 2 = fini
 			return;
 		}
 	}
